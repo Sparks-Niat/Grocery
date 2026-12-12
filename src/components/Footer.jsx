@@ -4,7 +4,7 @@ import { storeInfo as defaultStoreInfo } from '../data/store';
 import { categories as defaultCategories } from '../data/categories';
 import { useStore } from '../context/StoreContext';
 
-export default function Footer({ setActivePage, onOpenAdmin }) {
+export default function Footer({ setActivePage, onOpenAdmin, onOpenDeveloper }) {
   const { categories: liveCategories, storeInfo: liveStoreInfo } = useStore();
   const categories = (liveCategories && liveCategories.length > 0) ? liveCategories : defaultCategories;
   const storeInfo = liveStoreInfo || defaultStoreInfo;
@@ -176,7 +176,7 @@ export default function Footer({ setActivePage, onOpenAdmin }) {
             &copy; {currentYear} {storeInfo.name}. All Rights Reserved.
           </p>
 
-          <div className="flex items-center space-x-4">
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-3">
             <button
               onClick={onOpenAdmin}
               className="inline-flex items-center space-x-1.5 text-cream-light/50 hover:text-amber-400 hover:underline transition py-1 px-2 rounded-md hover:bg-white/5"
@@ -184,6 +184,15 @@ export default function Footer({ setActivePage, onOpenAdmin }) {
             >
               <span>🔐</span>
               <span className="font-medium">Admin Login</span>
+            </button>
+
+            <button
+              onClick={onOpenDeveloper}
+              className="inline-flex items-center space-x-1.5 text-cream-light/45 hover:text-indigo-400 hover:underline transition py-1 px-2 rounded-md hover:bg-white/5"
+              title="Sparks Digital Developer Console"
+            >
+              <Shield size={13} className="shrink-0" />
+              <span className="font-medium">Developer Console</span>
             </button>
           </div>
         </div>

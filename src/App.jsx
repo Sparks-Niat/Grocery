@@ -22,7 +22,8 @@ function StorefrontShell({
   setActivePage,
   selectedCategory,
   setSelectedCategory,
-  handleOpenAdmin
+  handleOpenAdmin,
+  handleOpenDeveloper
 }) {
   const { isSuspended, suspensionNotice, siteStatusChecked } = useStore();
 
@@ -112,7 +113,11 @@ function StorefrontShell({
 
       {/* Shared Footer with Admin link */}
       <div className="relative" style={{ zIndex: 1 }}>
-        <Footer setActivePage={setActivePage} onOpenAdmin={handleOpenAdmin} />
+        <Footer
+          setActivePage={setActivePage}
+          onOpenAdmin={handleOpenAdmin}
+          onOpenDeveloper={handleOpenDeveloper}
+        />
       </div>
 
       {/* Floating Desktop WhatsApp Button */}
@@ -225,6 +230,17 @@ export default function App() {
     } else {
       setAdminRoute('login');
       window.history.pushState({}, '', '/admin/login');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenDeveloper = () => {
+    if (devUser && devAuthStorage.getToken()) {
+      setDevRoute('dashboard');
+      window.history.pushState({}, '', '/developer-console/dashboard');
+    } else {
+      setDevRoute('login');
+      window.history.pushState({}, '', '/developer-console/login');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -348,6 +364,7 @@ export default function App() {
         selectedCategory={selectedCategory}
         setSelectedCategory={setSelectedCategory}
         handleOpenAdmin={handleOpenAdmin}
+        handleOpenDeveloper={handleOpenDeveloper}
       />
     </StoreProvider>
   );
