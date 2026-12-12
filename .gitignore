@@ -32,3 +32,8 @@ dist-ssr
 # Database files
 *.sqlite
 *.sqlite3
+
+# Runtime developer auth and token revocation state
+server/data/developer.json
+server/data/developer_revoked_tokens.json
+server/data/developer_logs.json

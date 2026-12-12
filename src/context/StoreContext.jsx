@@ -4,6 +4,7 @@ import { products as initialProducts } from '../data/products';
 import { categories as initialCategories } from '../data/categories';
 import { storeInfo as initialStoreInfo } from '../data/store';
 import { realtimeService } from '../services/realtime';
+import { fetchPublicSiteStatus } from '../developer/api';
 
 const StoreContext = createContext(null);
 
@@ -30,10 +31,12 @@ function getApiUrl(path) {
     }
     return cleanCustom + cleanPath;
   }
-  if (typeof window !== 'undefined' && 
-      window.location.hostname && 
-      !window.location.hostname.includes('localhost') && 
-      !window.location.hostname.includes('127.0.0.1')) {
+  if (
+    typeof window !== 'undefined' &&
+    window.location.hostname &&
+    !window.location.hostname.includes('localhost') &&
+    !window.location.hostname.includes('127.0.0.1')
+  ) {
     const cleanDefault = DEFAULT_PROD_API.replace(/\/+$/, '');
     return cleanDefault + cleanPath;
   }
@@ -47,15 +50,54 @@ export function StoreProvider({ children }) {
   const [coupons, setCoupons] = useState([]);
   const [isRealtimeConnected, setIsRealtimeConnected] = useState(false);
 
+  // Sparks Digital Developer Console Suspension Gate State
+  const [isSuspended, setIsSuspended] = useState(false);
+  const [suspensionNotice, setSuspensionNotice] = useState(null);
+  const [siteStatusChecked, setSiteStatusChecked] = useState(false);
+
+  const applySuspensionState = useCallback((suspended, notice) => {
+    setIsSuspended(Boolean(suspended));
+    setSuspensionNotice(suspended ? notice || {} : null);
+    setSiteStatusChecked(true);
+    if (suspended) {
+      // Do not keep protected store data exposed in context state while suspended
+      setProducts([]);
+      setCategories([]);
+      setCoupons([]);
+    }
+  }, []);
+
   // Initial load from backend database to ensure single source of truth
   const fetchLatestData = useCallback(async () => {
     try {
+      // Always check public site availability before loading store content
+      const statusData = await fetchPublicSiteStatus(8000);
+      if (statusData && statusData.suspended) {
+        applySuspensionState(true, statusData.notice);
+        return;
+      }
+
+      if (statusData && statusData.suspended === false) {
+        setIsSuspended(false);
+        setSuspensionNotice(null);
+      }
+      setSiteStatusChecked(true);
+
       const [prodRes, catRes, setRes, coupRes] = await Promise.allSettled([
         fetch(getApiUrl('/api/products')),
         fetch(getApiUrl('/api/categories')),
         fetch(getApiUrl('/api/settings')),
         fetch(getApiUrl('/api/coupons'))
       ]);
+
+      // Respect HTTP 503 suspension enforcement from backend APIs
+      if (prodRes.status === 'fulfilled' && prodRes.value.status === 503) {
+        const suspPayload = await prodRes.value.json().catch(() => null);
+        if (suspPayload && suspPayload.suspended) {
+          applySuspensionState(true, suspPayload.suspensionNotice);
+          return;
+        }
+      }
 
       if (prodRes.status === 'fulfilled' && prodRes.value.ok) {
         const prodData = await prodRes.value.json().catch(() => null);
@@ -85,19 +127,29 @@ export function StoreProvider({ children }) {
         }
       }
     } catch (err) {
+      setSiteStatusChecked(true);
       console.warn('Initial background sync note:', err.message);
     }
-  }, []);
+  }, [applySuspensionState]);
 
   // Connect to SSE stream and subscribe to targeted delta events
   useEffect(() => {
     fetchLatestData();
 
+    // 0. Real-time Website Availability / Suspension Events from Developer Console
+    const unsubSiteStatus = realtimeService.subscribe('website:status', ({ suspended, notice }) => {
+      if (suspended) {
+        applySuspensionState(true, notice);
+      } else {
+        applySuspensionState(false, null);
+        fetchLatestData();
+      }
+    });
+
     // 1. Connection status tracking
     const unsubConn = realtimeService.subscribe('connection:change', ({ connected }) => {
       setIsRealtimeConnected(connected);
       if (connected) {
-        // Upon reconnect, refresh data to capture any missed events while disconnected
         fetchLatestData();
       }
     });
@@ -110,14 +162,9 @@ export function StoreProvider({ children }) {
       });
     });
 
-    // 3. Real-time Product Updated (price, image, name, stock, availability, etc.)
+    // 3. Real-time Product Updated
     const unsubProdUpdate = realtimeService.subscribe('product:updated', (updatedProduct) => {
-      setProducts(prev => prev.map(p => {
-        if (p.id === updatedProduct.id) {
-          return { ...p, ...updatedProduct };
-        }
-        return p;
-      }));
+      setProducts(prev => prev.map(p => (p.id === updatedProduct.id ? { ...p, ...updatedProduct } : p)));
     });
 
     // 4. Real-time Product Deleted
@@ -140,12 +187,7 @@ export function StoreProvider({ children }) {
 
     // 6. Real-time Inventory & Stock Adjustment
     const unsubInventory = realtimeService.subscribe('inventory:adjusted', ({ productId, stock, inStock }) => {
-      setProducts(prev => prev.map(p => {
-        if (p.id === productId) {
-          return { ...p, stock, inStock };
-        }
-        return p;
-      }));
+      setProducts(prev => prev.map(p => (p.id === productId ? { ...p, stock, inStock } : p)));
     });
 
     // 7. Real-time Category Created
@@ -158,12 +200,7 @@ export function StoreProvider({ children }) {
 
     // 8. Real-time Category Updated
     const unsubCatUpdate = realtimeService.subscribe('category:updated', (updatedCategory) => {
-      setCategories(prev => prev.map(c => {
-        if (c.id === updatedCategory.id) {
-          return { ...c, ...updatedCategory };
-        }
-        return c;
-      }));
+      setCategories(prev => prev.map(c => (c.id === updatedCategory.id ? { ...c, ...updatedCategory } : c)));
     });
 
     // 9. Real-time Category Deleted
@@ -190,6 +227,7 @@ export function StoreProvider({ children }) {
     });
 
     return () => {
+      unsubSiteStatus();
       unsubConn();
       unsubProdCreate();
       unsubProdUpdate();
@@ -204,12 +242,12 @@ export function StoreProvider({ children }) {
       unsubCouponDelete();
       realtimeService.disconnect();
     };
-  }, [fetchLatestData]);
+  }, [fetchLatestData, applySuspensionState]);
 
-  // Derived featured products list (always synchronized with latest live products)
   const featuredProducts = useMemo(() => {
+    if (isSuspended) return [];
     return products.filter(p => FEATURED_IDS.includes(p.id));
-  }, [products]);
+  }, [products, isSuspended]);
 
   const value = useMemo(() => ({
     products,
@@ -218,8 +256,22 @@ export function StoreProvider({ children }) {
     coupons,
     featuredProducts,
     isRealtimeConnected,
+    isSuspended,
+    suspensionNotice,
+    siteStatusChecked,
     refreshData: fetchLatestData
-  }), [products, categories, storeInfo, coupons, featuredProducts, isRealtimeConnected, fetchLatestData]);
+  }), [
+    products,
+    categories,
+    storeInfo,
+    coupons,
+    featuredProducts,
+    isRealtimeConnected,
+    isSuspended,
+    suspensionNotice,
+    siteStatusChecked,
+    fetchLatestData
+  ]);
 
   return (
     <StoreContext.Provider value={value}>
@@ -231,7 +283,6 @@ export function StoreProvider({ children }) {
 export function useStore() {
   const context = useContext(StoreContext);
   if (!context) {
-    // Graceful fallback if rendered outside provider
     return {
       products: initialProducts,
       categories: initialCategories,
@@ -239,6 +290,9 @@ export function useStore() {
       coupons: [],
       featuredProducts: initialProducts.filter(p => FEATURED_IDS.includes(p.id)),
       isRealtimeConnected: false,
+      isSuspended: false,
+      suspensionNotice: null,
+      siteStatusChecked: true,
       refreshData: () => {}
     };
   }

@@ -70,7 +70,8 @@ class RealtimeService {
         'category:deleted',
         'coupon:created',
         'coupon:deleted',
-        'settings:updated'
+        'settings:updated',
+        'website:status'
       ];
 
       events.forEach(eventName => {

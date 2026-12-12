@@ -89,6 +89,28 @@ if (connectionString) {
   });
 }
 
+// Default Sparks Digital Developer Console Website Control & Payment Settings
+const DEFAULT_DEVELOPER_SETTINGS = {
+  projectName: 'Sri Manikanta Sai Grocery Website',
+  clientName: 'Sri Manikanta Sai General Store',
+  websiteUrl: 'https://grocerykcl.vercel.app',
+  websiteStatus: 'active',
+  isSuspended: false,
+  lastStatusChange: new Date().toISOString(),
+  lastChangedBy: 'joelramireddy@gmail.com',
+  paymentStatus: 'Pending',
+  outstandingAmount: '₹15,000',
+  paymentNoticeHeading: 'Service Temporarily Suspended — Pending Development Payment',
+  paymentNoticeDescription: 'Public access to this website has been temporarily paused due to an unsettled website development and deployment balance.',
+  paymentInstructions: 'Please clear the outstanding settlement via UPI or Bank Transfer and send the transaction receipt to Sparks Digital. Public website access will be restored immediately upon confirmation.',
+  developerEmail: 'joelramireddy@gmail.com',
+  developerPhone: '+91 95426 70795',
+  suspensionHeading: 'Website Temporarily Suspended',
+  suspensionMessage: 'This storefront is currently offline pending project billing settlement. Authorized store staff can still access internal store administration.',
+  brandName: 'Sparks Digital',
+  updatedAt: new Date().toISOString()
+};
+
 // In-memory runtime cache (seeded from JSON, synced with Neon)
 let cache = {
   products: readJson('products.json', []),
@@ -99,7 +121,11 @@ let cache = {
   inventoryLogs: readJson('inventory_logs.json', []),
   customers: readJson('customers.json', []),
   coupons: readJson('coupons.json', []),
-  logs: readJson('logs.json', [])
+  logs: readJson('logs.json', []),
+  developers: readJson('developer.json', []),
+  developerSettings: { ...DEFAULT_DEVELOPER_SETTINGS, ...readJson('developer_settings.json', {}) },
+  developerLogs: readJson('developer_logs.json', []),
+  revokedDevTokens: readJson('developer_revoked_tokens.json', {})
 };
 
 // Safe Neon Database Initialization and Non-Destructive Migrations
@@ -285,6 +311,55 @@ async function initNeonDB() {
       );
     `);
 
+    // 10. Developer Accounts Table (Completely independent from Client Admins)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS developer_accounts (
+        id TEXT PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        name TEXT,
+        role TEXT DEFAULT 'DEVELOPER',
+        brand TEXT DEFAULT 'Sparks Digital',
+        "passwordHash" TEXT NOT NULL,
+        "envPasswordDigest" TEXT,
+        "tokenVersion" INTEGER DEFAULT 1,
+        "lastLoginAt" TEXT,
+        "createdAt" TEXT,
+        "updatedAt" TEXT
+      );
+      ALTER TABLE developer_accounts ADD COLUMN IF NOT EXISTS "envPasswordDigest" TEXT;
+      ALTER TABLE developer_accounts ADD COLUMN IF NOT EXISTS "tokenVersion" INTEGER DEFAULT 1;
+      ALTER TABLE developer_accounts ADD COLUMN IF NOT EXISTS "lastLoginAt" TEXT;
+      ALTER TABLE developer_accounts ADD COLUMN IF NOT EXISTS brand TEXT DEFAULT 'Sparks Digital';
+    `);
+
+    // 11. Developer Website Settings Table (Website availability & payment notice)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS developer_website_settings (
+        id TEXT PRIMARY KEY,
+        data JSONB NOT NULL,
+        "updatedAt" TEXT
+      );
+    `);
+
+    // 12. Developer Audit Logs Table (Isolated from client admin logs)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS developer_logs (
+        id TEXT PRIMARY KEY,
+        action TEXT,
+        details TEXT,
+        developer TEXT,
+        timestamp TEXT
+      );
+    `);
+
+    // 13. Persistent Revoked Developer Tokens Table (survives backend restarts)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS developer_revoked_tokens (
+        jti TEXT PRIMARY KEY,
+        "expiresAt" BIGINT NOT NULL
+      );
+    `);
+
     // Sync Neon data into cache if Neon already has records
     const prodRes = await client.query('SELECT * FROM products ORDER BY name ASC');
     if (prodRes.rows.length > 0) {
@@ -364,6 +439,73 @@ async function initNeonDB() {
       writeJson('settings.json', cache.settings);
     }
 
+    // Developer Accounts
+    const devRes = await client.query('SELECT * FROM developer_accounts');
+    if (devRes.rows.length > 0) {
+      cache.developers = devRes.rows.map(d => ({
+        id: String(d.id),
+        email: d.email,
+        name: d.name,
+        role: d.role || 'DEVELOPER',
+        brand: d.brand || 'Sparks Digital',
+        passwordHash: d.passwordHash,
+        envPasswordDigest: d.envPasswordDigest || null,
+        tokenVersion: Number(d.tokenVersion) || 1,
+        lastLoginAt: d.lastLoginAt || null,
+        createdAt: d.createdAt,
+        updatedAt: d.updatedAt
+      }));
+      writeJson('developer.json', cache.developers);
+    } else if (cache.developers.length > 0) {
+      for (const d of cache.developers) {
+        await client.query(`
+          INSERT INTO developer_accounts (id, email, name, role, brand, "passwordHash", "envPasswordDigest", "tokenVersion", "lastLoginAt", "createdAt", "updatedAt")
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          ON CONFLICT (email) DO NOTHING
+        `, [
+          String(d.id), d.email, d.name, d.role || 'DEVELOPER', d.brand || 'Sparks Digital',
+          d.passwordHash, d.envPasswordDigest || null, Number(d.tokenVersion) || 1, d.lastLoginAt || null,
+          d.createdAt || new Date().toISOString(), d.updatedAt || null
+        ]);
+      }
+    }
+
+    // Developer Website Settings
+    const devSetRes = await client.query('SELECT data FROM developer_website_settings WHERE id = $1', ['default']);
+    if (devSetRes.rows.length > 0 && devSetRes.rows[0].data) {
+      const dbDevSet = typeof devSetRes.rows[0].data === 'string'
+        ? JSON.parse(devSetRes.rows[0].data)
+        : devSetRes.rows[0].data;
+      cache.developerSettings = { ...DEFAULT_DEVELOPER_SETTINGS, ...dbDevSet };
+      writeJson('developer_settings.json', cache.developerSettings);
+    } else {
+      await client.query(`
+        INSERT INTO developer_website_settings (id, data, "updatedAt")
+        VALUES ($1, $2, $3)
+        ON CONFLICT (id) DO NOTHING
+      `, ['default', JSON.stringify(cache.developerSettings), new Date().toISOString()]);
+    }
+
+    // Developer Logs
+    const devLogRes = await client.query('SELECT * FROM developer_logs ORDER BY timestamp DESC LIMIT 500');
+    if (devLogRes.rows.length > 0) {
+      cache.developerLogs = devLogRes.rows;
+      writeJson('developer_logs.json', cache.developerLogs);
+    }
+
+    // Revoked Developer Tokens (prune expired & load active revocations)
+    const nowMs = Date.now();
+    await client.query('DELETE FROM developer_revoked_tokens WHERE "expiresAt" <= $1', [nowMs]);
+    const revRes = await client.query('SELECT jti, "expiresAt" FROM developer_revoked_tokens');
+    if (revRes.rows.length > 0) {
+      const mergedRevoked = { ...(cache.revokedDevTokens || {}) };
+      for (const r of revRes.rows) {
+        mergedRevoked[r.jti] = Number(r.expiresAt);
+      }
+      cache.revokedDevTokens = mergedRevoked;
+      writeJson('developer_revoked_tokens.json', cache.revokedDevTokens);
+    }
+
     client.release();
   } catch (err) {
     isPostgresAvailable = false;
@@ -371,9 +513,12 @@ async function initNeonDB() {
   }
 }
 
-initNeonDB().catch(console.error);
+const initPromise = initNeonDB().catch(err => {
+  console.error(err);
+});
 
 export const db = {
+  whenReady: () => initPromise,
   isPostgresConnected: () => isPostgresAvailable,
 
   testConnection: async () => {
@@ -705,6 +850,159 @@ export const db = {
       }
     }
     return newLog;
+  },
+
+  // Developer Accounts (Strictly isolated from Client Admins)
+  getDevelopers: () => cache.developers,
+  saveDevelopers: async (developers) => {
+    cache.developers = developers;
+    writeJson('developer.json', developers);
+
+    if (pool && isPostgresAvailable) {
+      try {
+        for (const d of developers) {
+          await pool.query(`
+            INSERT INTO developer_accounts (id, email, name, role, brand, "passwordHash", "envPasswordDigest", "tokenVersion", "lastLoginAt", "createdAt", "updatedAt")
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            ON CONFLICT (id) DO UPDATE SET
+              email = EXCLUDED.email,
+              name = EXCLUDED.name,
+              role = EXCLUDED.role,
+              brand = EXCLUDED.brand,
+              "passwordHash" = EXCLUDED."passwordHash",
+              "envPasswordDigest" = EXCLUDED."envPasswordDigest",
+              "tokenVersion" = EXCLUDED."tokenVersion",
+              "lastLoginAt" = EXCLUDED."lastLoginAt",
+              "updatedAt" = EXCLUDED."updatedAt"
+          `, [
+            String(d.id), d.email, d.name, d.role || 'DEVELOPER', d.brand || 'Sparks Digital',
+            d.passwordHash, d.envPasswordDigest || null, Number(d.tokenVersion) || 1, d.lastLoginAt || null,
+            d.createdAt || new Date().toISOString(), d.updatedAt || new Date().toISOString()
+          ]);
+        }
+      } catch (err) {
+        console.error('[DATABASE] Error saving developers to Neon:', err.message);
+      }
+    }
+    return true;
+  },
+
+  // Developer Website Control & Suspension Settings
+  getDeveloperSettings: () => cache.developerSettings,
+  saveDeveloperSettings: async (settings) => {
+    const merged = {
+      ...DEFAULT_DEVELOPER_SETTINGS,
+      ...cache.developerSettings,
+      ...settings,
+      isSuspended: settings.websiteStatus !== undefined
+        ? settings.websiteStatus === 'suspended'
+        : Boolean(settings.isSuspended),
+      websiteStatus: (settings.websiteStatus === 'suspended' || settings.isSuspended === true)
+        ? 'suspended'
+        : 'active',
+      updatedAt: new Date().toISOString()
+    };
+    cache.developerSettings = merged;
+    writeJson('developer_settings.json', merged);
+
+    if (pool && isPostgresAvailable) {
+      try {
+        await pool.query(`
+          INSERT INTO developer_website_settings (id, data, "updatedAt")
+          VALUES ($1, $2, $3)
+          ON CONFLICT (id) DO UPDATE SET
+            data = EXCLUDED.data,
+            "updatedAt" = EXCLUDED."updatedAt"
+        `, ['default', JSON.stringify(merged), merged.updatedAt]);
+      } catch (err) {
+        console.error('[DATABASE] Error saving developer website settings to Neon:', err.message);
+      }
+    }
+    return merged;
+  },
+
+  // Sanitized public payload when website is suspended (zero confidential data exposed)
+  getPublicSuspensionPayload: () => {
+    const s = cache.developerSettings || DEFAULT_DEVELOPER_SETTINGS;
+    return {
+      brandName: s.brandName || 'Sparks Digital',
+      projectName: s.projectName || 'Sri Manikanta Sai Grocery Website',
+      clientName: s.clientName || 'Sri Manikanta Sai General Store',
+      suspensionHeading: s.suspensionHeading || 'Website Temporarily Suspended',
+      suspensionMessage: s.suspensionMessage || '',
+      paymentNoticeHeading: s.paymentNoticeHeading || '',
+      paymentNoticeDescription: s.paymentNoticeDescription || '',
+      outstandingAmount: s.outstandingAmount || '',
+      paymentInstructions: s.paymentInstructions || '',
+      developerEmail: s.developerEmail || '',
+      developerPhone: s.developerPhone || '',
+      lastStatusChange: s.lastStatusChange || null
+    };
+  },
+
+  // Developer Audit Logs
+  getDeveloperLogs: () => cache.developerLogs,
+  addDeveloperLog: async (action, details, developer = 'developer') => {
+    const newLog = {
+      id: `devlog-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      action,
+      details,
+      developer,
+      timestamp: new Date().toISOString()
+    };
+    cache.developerLogs.unshift(newLog);
+    if (cache.developerLogs.length > 500) cache.developerLogs.length = 500;
+    writeJson('developer_logs.json', cache.developerLogs);
+
+    if (pool && isPostgresAvailable) {
+      try {
+        await pool.query(`
+          INSERT INTO developer_logs (id, action, details, developer, timestamp)
+          VALUES ($1, $2, $3, $4, $5)
+          ON CONFLICT (id) DO NOTHING
+        `, [newLog.id, newLog.action, newLog.details, newLog.developer, newLog.timestamp]);
+      } catch (err) {
+        console.error('[DATABASE] Error saving developer log to Neon:', err.message);
+      }
+    }
+    return newLog;
+  },
+
+  // Persistent Developer Token Revocation
+  isDevTokenRevoked: (jti) => {
+    if (!jti) return false;
+    const map = cache.revokedDevTokens || {};
+    const exp = map[jti];
+    if (!exp) return false;
+    if (Number(exp) <= Date.now()) {
+      delete map[jti];
+      writeJson('developer_revoked_tokens.json', map);
+      return false;
+    }
+    return true;
+  },
+  revokeDevTokenInDb: async (jti, expiresAtMs) => {
+    if (!jti) return false;
+    const now = Date.now();
+    const map = cache.revokedDevTokens || {};
+    for (const [k, v] of Object.entries(map)) {
+      if (Number(v) <= now) delete map[k];
+    }
+    map[jti] = Number(expiresAtMs) || now + 12 * 60 * 60 * 1000;
+    cache.revokedDevTokens = map;
+    writeJson('developer_revoked_tokens.json', map);
+
+    if (pool && isPostgresAvailable) {
+      try {
+        await pool.query(
+          'INSERT INTO developer_revoked_tokens (jti, "expiresAt") VALUES ($1, $2) ON CONFLICT (jti) DO UPDATE SET "expiresAt" = EXCLUDED."expiresAt"',
+          [jti, map[jti]]
+        );
+      } catch (err) {
+        console.error('[DATABASE] Error persisting revoked token:', err.message);
+      }
+    }
+    return true;
   }
 };
 

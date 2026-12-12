@@ -11,9 +11,11 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import { db } from './db.js';
-import { generateToken, authenticateToken, verifyAdminLogin } from './auth.js';
+import { generateToken, verifyToken, authenticateToken, verifyAdminLogin } from './auth.js';
 import { realtime } from './realtime.js';
 import { uploadToCloudinary, deleteFromCloudinary } from './cloudinary.js';
+import devRoutes from './devRoutes.js';
+import { ensureDeveloperAccount, verifyDeveloperToken, extractBearerToken } from './devAuth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,9 +63,21 @@ function ensureInitialAdmin() {
 }
 
 ensureInitialAdmin();
+ensureDeveloperAccount();
+db.whenReady().then(() => {
+  ensureInitialAdmin();
+  return ensureDeveloperAccount();
+});
+
+// Prevent broadcasting store data events over public SSE while website is suspended
+realtime.setEventFilter((eventType) => {
+  if (eventType === 'website:status') return true;
+  return !db.getDeveloperSettings()?.isSuspended;
+});
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 5000;
 
 // Production CORS Configuration
@@ -95,12 +109,21 @@ const isOriginAllowed = (origin) => {
 
   try {
     const { hostname } = new URL(origin);
-    if (hostname.endsWith('.vercel.app') || hostname === 'vercel.app') return true;
+    // Only allow project-scoped Vercel preview deployments or configured local dev hosts
+    if (hostname === 'grocerykcl.vercel.app' || (hostname.startsWith('grocerykcl-') && hostname.endsWith('.vercel.app'))) {
+      return true;
+    }
     if (process.env.NODE_ENV !== 'production' && (hostname === 'localhost' || hostname === '127.0.0.1')) return true;
   } catch (_) {}
 
   return false;
 };
+
+// Ensure Neon PostgreSQL cache sync completes before serving requests on cold start
+app.use(async (req, res, next) => {
+  await db.whenReady();
+  next();
+});
 
 // URL normalization middleware to prevent 404s from duplicated slashes or prefix mismatches
 app.use((req, res, next) => {
@@ -127,7 +150,7 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'x-access-token', 'x-auth-token']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'x-access-token', 'x-auth-token', 'x-dev-token']
 }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
@@ -156,6 +179,46 @@ app.get('/api/realtime/status', (req, res) => {
     timestamp: new Date().toISOString()
   });
 });
+
+// ==========================================
+// SPARKS DIGITAL DEVELOPER CONSOLE & SITE STATUS
+// ==========================================
+
+// Public website availability status (never exposes credentials or protected store items)
+const handlePublicSiteStatus = (req, res) => {
+  const devSettings = db.getDeveloperSettings();
+  const isSuspended = Boolean(devSettings?.isSuspended);
+  return res.json({
+    status: isSuspended ? 'suspended' : 'active',
+    suspended: isSuspended,
+    notice: isSuspended ? db.getPublicSuspensionPayload() : null
+  });
+};
+
+app.get('/api/site-status', handlePublicSiteStatus);
+app.get('/api/public/site-status', handlePublicSiteStatus);
+
+// Mount strictly isolated Developer Console routes
+app.use('/api/developer', devRoutes);
+
+// Middleware protecting public storefront APIs when website is suspended
+// Client Admin Console and Developer Console remain operational via verified tokens.
+function enforceWebsiteActiveForPublic(req, res, next) {
+  const devSettings = db.getDeveloperSettings();
+  if (!devSettings?.isSuspended) {
+    return next();
+  }
+  const token = extractBearerToken(req);
+  if (token && (verifyToken(token) || verifyDeveloperToken(token))) {
+    return next();
+  }
+  return res.status(503).json({
+    suspended: true,
+    status: 'suspended',
+    error: 'This website is temporarily suspended.',
+    suspensionNotice: db.getPublicSuspensionPayload()
+  });
+}
 
 // Multer in-memory storage (for Cloudinary stream upload with local fallback)
 const upload = multer({
@@ -308,7 +371,7 @@ app.get('/api/stats', authenticateToken, (req, res) => {
 // ==========================================
 
 // GET /api/products
-app.get('/api/products', (req, res) => {
+app.get('/api/products', enforceWebsiteActiveForPublic, (req, res) => {
   try {
     let products = db.getProducts();
     const { category, search, stockStatus, priceStatus, sort } = req.query;
@@ -362,7 +425,7 @@ app.get('/api/products', (req, res) => {
 });
 
 // GET /api/products/:id
-app.get('/api/products/:id', (req, res) => {
+app.get('/api/products/:id', enforceWebsiteActiveForPublic, (req, res) => {
   const products = db.getProducts();
   const product = products.find(p => p.id === req.params.id);
   if (!product) return res.status(404).json({ error: 'Product not found.' });
@@ -584,7 +647,7 @@ app.get('/api/inventory/logs', authenticateToken, (req, res) => {
 // ==========================================
 
 // GET /api/categories
-app.get('/api/categories', (req, res) => {
+app.get('/api/categories', enforceWebsiteActiveForPublic, (req, res) => {
   try {
     const categories = db.getCategories();
     const products = db.getProducts();
@@ -732,7 +795,7 @@ app.get('/api/orders/:id', authenticateToken, (req, res) => {
 });
 
 // POST /api/orders (Customer checkout or manual order)
-app.post('/api/orders', (req, res) => {
+app.post('/api/orders', enforceWebsiteActiveForPublic, (req, res) => {
   try {
     const { customerName, customerPhone, deliveryAddress, items, paymentMethod, notes } = req.body;
     if (!customerName || !customerPhone || !Array.isArray(items) || items.length === 0) {
@@ -845,7 +908,7 @@ app.get('/api/customers', authenticateToken, (req, res) => {
 // ==========================================
 
 // GET /api/coupons
-app.get('/api/coupons', (req, res) => {
+app.get('/api/coupons', enforceWebsiteActiveForPublic, (req, res) => {
   const coupons = db.getCoupons();
   return res.json(coupons);
 });
@@ -912,7 +975,7 @@ app.delete('/api/coupons/:id', authenticateToken, (req, res) => {
 // ==========================================
 
 // GET /api/settings
-app.get('/api/settings', (req, res) => {
+app.get('/api/settings', enforceWebsiteActiveForPublic, (req, res) => {
   const settings = db.getSettings();
   return res.json(settings);
 });
@@ -921,9 +984,15 @@ app.get('/api/settings', (req, res) => {
 app.put('/api/settings', authenticateToken, (req, res) => {
   try {
     const settings = db.getSettings();
+    const safeBody = { ...req.body };
+    delete safeBody.websiteStatus;
+    delete safeBody.isSuspended;
+    delete safeBody.paymentStatus;
+    delete safeBody.outstandingAmount;
+    delete safeBody.role;
     const updated = {
       ...settings,
-      ...req.body,
+      ...safeBody,
       updatedAt: new Date().toISOString()
     };
 

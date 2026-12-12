@@ -5,6 +5,7 @@ class RealtimeManager {
   constructor() {
     this.clients = new Set();
     this.pingInterval = null;
+    this.eventFilter = null;
     this.startPing();
   }
 
@@ -33,8 +34,13 @@ class RealtimeManager {
     });
   }
 
+  setEventFilter(fn) {
+    this.eventFilter = typeof fn === 'function' ? fn : null;
+  }
+
   // Broadcast event to all connected customer and admin storefronts
   broadcast(eventType, payload) {
+    if (this.eventFilter && this.eventFilter(eventType, payload) === false) return;
     if (this.clients.size === 0) return;
 
     const data = JSON.stringify(payload);

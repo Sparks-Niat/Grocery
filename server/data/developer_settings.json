@@ -1,0 +1,20 @@
+{
+  "projectName": "Sri Manikanta Sai Grocery Website",
+  "clientName": "Sri Manikanta Sai General Store",
+  "websiteUrl": "https://grocerykcl.vercel.app",
+  "websiteStatus": "active",
+  "isSuspended": false,
+  "lastStatusChange": "2026-12-12T10:30:00.000Z",
+  "lastChangedBy": "joelramireddy@gmail.com",
+  "paymentStatus": "Pending",
+  "outstandingAmount": "₹15,000",
+  "paymentNoticeHeading": "Service Temporarily Suspended — Pending Development Payment",
+  "paymentNoticeDescription": "Public access to this website has been temporarily paused due to an unsettled website development and deployment balance.",
+  "paymentInstructions": "Please clear the outstanding settlement via UPI or Bank Transfer and send the transaction receipt to Sparks Digital. Public website access will be restored immediately upon confirmation.",
+  "developerEmail": "joelramireddy@gmail.com",
+  "developerPhone": "+91 95426 70795",
+  "suspensionHeading": "Website Temporarily Suspended",
+  "suspensionMessage": "This storefront is currently offline pending project billing settlement. Authorized store staff can still access internal store administration.",
+  "brandName": "Sparks Digital",
+  "updatedAt": "2026-12-12T10:30:00.000Z"
+}
