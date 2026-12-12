@@ -38,7 +38,12 @@ function StorefrontShell({
 
   // Respect Developer Suspension Mode across homepage & all direct public product URLs
   if (isSuspended) {
-    return <SuspensionPage notice={suspensionNotice} />;
+    return (
+      <SuspensionPage
+        notice={suspensionNotice}
+        onOpenDeveloper={handleOpenDeveloper}
+      />
+    );
   }
 
   const renderPage = () => {
